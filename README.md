@@ -11,14 +11,20 @@ We take a small, well-known protein (ubiquitin, 76 beads), deliberately damage i
 ## Setup
 
 ```bash
-# 1. Install dependencies
+# 1. Python dependencies (agent, tools, API, tests)
 pip install -r requirements.txt
+python3 -m playwright install chromium   # only needed for the browser tests
 
-# 2. Get Gemma 4 running locally (several GB, start it early)
-ollama pull gemma4
+# 2. Gemma 4 through Ollama (several GB, start it early)
+ollama pull gemma4:12b
 
-# 3. Launch the app
-streamlit run app.py
+# 3. The API, from the repo root
+uvicorn api.server:app --port 8000
+
+# 4. The web page, in a second terminal
+cd frontend
+npm ci
+npm run dev        # http://localhost:3000, talks to the API at NEXT_PUBLIC_API_URL (default http://127.0.0.1:8000)
 ```
 
 The agent talks to Ollama at `localhost:11434`. To use a model on another machine instead, forward that port over SSH and leave the window open:
@@ -27,27 +33,35 @@ The agent talks to Ollama at `localhost:11434`. To use a model on another machin
 ssh -L 11434:localhost:11434 user@their-ip
 ```
 
-`ollama list` in a second terminal confirms the model is reachable.
+`ollama list` in a second terminal confirms the model is reachable. `python3 tools/fold.py` checks that the ESMFold API (ESM Atlas) is folding new sequences.
+
+## How it fits together
+
+| Piece | What it does |
+| --- | --- |
+| `tools/fold.py` | Folds a sequence with ESMFold through the ESM Atlas API and caches the result in `data/cache/` |
+| `tools/` logic tools | `find_weak_regions`, `apply_mutation`, `commit_or_revert` |
+| `agent.py` | Gemma 4 picks one mutation per round with native function calling; our code keeps the state |
+| `api/server.py` | FastAPI: start a run, stream its rounds as Server-Sent Events, replay a saved run offline |
+| `frontend/` | Next.js page: Run and Replay buttons, 3Dmol.js view coloured by pLDDT, score chart, commentary |
+| [INTERFACE.md](INTERFACE.md) | The shared shapes, JSON Schemas and API contract; fake-data examples are in `data/examples/` |
+
+The score is ESMFold's pLDDT, a per-bead confidence from 0 to 100 in its own prediction. It is a proxy for how well a chain folds, not a lab measurement of stability, so a repaired sequence only resembles the healthy one in the predictor's eyes.
 
 ## Status
 
-Hackathon project in progress.
+Hackathon project in progress. Checked on 26 Nov 2026.
 
 | Piece | State |
 | --- | --- |
-| Agent loop (`agent.py`) | Built. Runs end to end against the real logic tools |
-| `fold()` (`tools/fold.py`) | Built, caches to `data/cache/` |
-| Logic tools (`tools/`) | Built and tested, 9 tests in `tests/test_tools.py` |
-| UI | Next.js app started in `frontend/`. `app.py` is empty, so the Streamlit plan in [idea.md](idea.md) is out of date |
-| Target sequences | In `data/target.fasta`, healthy checked against UniProt P0CG48 |
-
-**Known blocker:** the ESM Atlas fold API is not folding new sequences. Probed on 28 Oct 2026 with random sequences of 12 to 76 beads, every one returned 504 after 30 seconds. Sequences it has already folded still come back instantly, which is why it can look like it works. Check whether it is back with:
-
-```bash
-python3 tools/fold.py
-```
-
-Until it returns, the agent cannot do a real run, because every mutation makes a sequence nobody has folded. The damaged sequence in `data/target.fasta` therefore has no score yet. The one damaged variant we did fold scores 86.6 against the healthy 90.5, a gap of only 3.9 points, and the demo needs nearer 15 to be visible.
+| `fold()` | Working. The ESM Atlas API is folding new sequences again; results are cached in `data/cache/` |
+| Logic tools | Working, 9 tests in `tests/test_tools.py` |
+| Model | `gemma4:12b` via Ollama returns structured tool calls (smoke test in `tests/acceptance/test_b3_model.py`) |
+| Agent loop | Runs against the real model and tools through the API; a full scripted 10-round run has not been done yet |
+| API | Working: live runs, streaming and replay (`tests/test_api.py`) |
+| Web page | Working against the API, with a 3Dmol.js view (`tests/test_frontend.py`). Replay uses the fake example run, clearly labelled, until a real backup run is saved |
+| Target sequences | In `data/target.fasta`; healthy checked against UniProt P0CG48, mean pLDDT 90.5. The damaged sequence's score is being measured |
+| Backup run | Not saved yet (`data/backup_run.json`) |
 
 ## Team
 
@@ -63,7 +77,10 @@ Until it returns, the agent cannot do a real run, because every mutation makes a
 ## Tests
 
 ```bash
-python3 tests/test_tools.py
+python3 tests/test_tools.py                    # the 9 logic tool tests
+python3 -m pytest tests/test_api.py tests/test_frontend.py
+python3 -m pytest tests/acceptance             # the frozen acceptance benchmarks B1 to B9
+bash scripts/check_frozen.sh                   # fails if the acceptance tests were changed
 ```
 
 ## License
