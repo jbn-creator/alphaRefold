@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Alpha Refold",
-  description: "Protein structural refolding research platform.",
+  title: "alphaRefold",
+  description: "A Gemma 4 agent repairs a damaged protein, scored by ESMFold confidence.",
   icons: {
     icon: "/favicon.png",
   },

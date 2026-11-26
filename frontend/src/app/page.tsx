@@ -1,486 +1,259 @@
 "use client";
 
-import { useState } from "react";
-import { 
-  Dna, 
-  Upload, 
-  Activity, 
-  CheckCircle2, 
-  RefreshCw, 
-  FileText, 
-  Layers,
-  Sparkles,
-  BookOpen,
-  Printer,
-  Terminal,
-  Cpu,
-  Maximize2,
-  RotateCcw,
-  ZoomIn,
-  ZoomOut,
-  Info
-} from "lucide-react";
+import { useReducer, useRef } from "react";
+import { Activity, Dna, History, Printer } from "lucide-react";
+import ScoreChart from "@/components/ScoreChart";
+import StructureView from "@/components/StructureView";
+import { API_URL, BANDS, type RoundEntry, type RunEvent, type Source, openStream, startRun } from "@/lib/api";
 
-type RefoldState = "idle" | "uploading" | "folding" | "completed";
+const MAX_ROUNDS = 10;
 
-interface QueueItem {
-  id: string;
-  name: string;
-  size: string;
-  status: "Queued" | "Processing" | "Verified" | "Failed";
-  rmsd: string;
+interface Shown {
+  pdb: string;
+  plddt: number[];
+  round: number;
+  highlight: number | null;
 }
 
-export default function AlphaRefoldDashboard() {
-  const [file, setFile] = useState<File | null>(null);
-  const [status, setStatus] = useState<RefoldState>("idle");
-  const [progress, setProgress] = useState(0);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+interface State {
+  status: "idle" | "starting" | "running" | "done" | "error";
+  source: Source | null;
+  model: string | null;
+  startSequence: string | null;
+  startMean: number | null;
+  bestSequence: string | null;
+  bestMean: number | null;
+  entries: RoundEntry[];
+  shown: Shown | null;
+  error: string | null;
+}
 
-  // Batch Queue Mock State
-  const [queue, setQueue] = useState<QueueItem[]>([]);
+const initial: State = {
+  status: "idle", source: null, model: null, startSequence: null, startMean: null,
+  bestSequence: null, bestMean: null, entries: [], shown: null, error: null,
+};
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const newFile = e.target.files[0];
-      setFile(newFile);
+type Action = { type: "begin" } | { type: "fail"; message: string } | { type: "event"; event: RunEvent };
+
+function position(mutation: string): number | null {
+  const match = /^[A-Z](\d+)[A-Z]$/.exec(mutation);
+  return match ? Number(match[1]) : null;
+}
+
+function reducer(state: State, action: Action): State {
+  if (action.type === "begin") return { ...initial, status: "starting" };
+  if (action.type === "fail") return { ...state, status: "error", error: action.message };
+  const event = action.event;
+  switch (event.type) {
+    case "start":
+      return {
+        ...state, status: "running", source: event.source, model: event.model,
+        startSequence: event.sequence, startMean: event.mean, bestSequence: event.sequence, bestMean: event.mean,
+        shown: { pdb: event.pdb, plddt: event.plddt, round: 0, highlight: null },
+      };
+    case "round": {
+      const { entry } = event;
+      const kept = entry.kept && event.sequence !== null;
+      return {
+        ...state,
+        entries: [...state.entries, entry],
+        bestSequence: kept ? event.sequence : state.bestSequence,
+        bestMean: kept ? entry.mean_after : state.bestMean,
+        shown: event.pdb && event.plddt
+          ? { pdb: event.pdb, plddt: event.plddt, round: entry.round, highlight: position(entry.mutation) }
+          : state.shown,
+      };
+    }
+    case "done":
+      return { ...state, status: "done", bestSequence: event.best_sequence, bestMean: event.best_mean };
+    case "error":
+      return { ...state, status: "error", error: event.message };
+  }
+}
+
+const SOURCE_LABEL: Record<Source, string> = {
+  live: "Live run: Gemma 4 proposing, ESMFold scoring",
+  backup: "Replay of a saved real run (works offline)",
+  fake: "Example data, not a real run",
+};
+
+export default function Home() {
+  const [state, dispatch] = useReducer(reducer, initial);
+  const close = useRef<(() => void) | null>(null);
+  const busy = state.status === "starting" || state.status === "running";
+
+  const listen = (path: string) => {
+    close.current?.();
+    close.current = openStream(path, (event) => dispatch({ type: "event", event }));
+  };
+
+  const run = async () => {
+    dispatch({ type: "begin" });
+    try {
+      const runId = await startRun(MAX_ROUNDS);
+      listen(`/api/runs/${runId}/stream`);
+    } catch (err) {
+      dispatch({ type: "fail", message: err instanceof Error ? err.message : String(err) });
     }
   };
 
-  const startRefoldingSimulation = () => {
-    if (!file) return;
-    setStatus("uploading");
-    setProgress(15);
-
-    const newQueueId = `Q-${Math.floor(Math.random() * 900 + 100)}`;
-    
-    setQueue((q) => [
-      { id: newQueueId, name: file.name, size: `${(file.size / 1024).toFixed(1)} KB`, status: "Processing", rmsd: "--" },
-      ...q
-    ]);
-
-    setTimeout(() => {
-      setStatus("folding");
-      setProgress(45);
-      
-      const interval = setInterval(() => {
-        setProgress((prev) => {
-          if (prev >= 95) {
-            clearInterval(interval);
-            setTimeout(() => {
-              setStatus("completed");
-              setQueue((q) => 
-                q.map(item => item.id === newQueueId ? { ...item, status: "Verified", rmsd: "0.42 Å" } : item)
-              );
-            }, 800);
-            return 100;
-          }
-          return prev + 15;
-        });
-      }, 400);
-    }, 800);
+  const replay = () => {
+    dispatch({ type: "begin" });
+    listen("/api/replay");
   };
 
-  const resetSession = () => {
-    setFile(null);
-    setStatus("idle");
-    setProgress(0);
-  };
-
-  const handlePrintReport = () => {
-    window.print();
-  };
+  const gain = state.bestMean !== null && state.startMean !== null ? state.bestMean - state.startMean : null;
+  const shownEntry = state.entries.find((e) => e.round === state.shown?.round);
 
   return (
-    <main className={`min-h-screen bg-slate-50 flex flex-col no-scrollbar ${isFullscreen ? "fixed inset-0 z-50 overflow-y-auto bg-white p-4" : ""}`}>
-      {/* Top Navigation Bar */}
-      <header className="border-b border-slate-200 bg-white px-8 py-4 flex items-center justify-between sticky top-0 z-50 shadow-xs">
+    <main className="min-h-screen bg-slate-50">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-white px-6 py-4">
         <div className="flex items-center gap-3">
-          <div className="p-2 rounded-lg bg-blue-50 border border-blue-100 text-blue-700">
-            <Dna className="w-5 h-5" />
+          <div className="rounded-lg border border-blue-100 bg-blue-50 p-2 text-blue-700">
+            <Dna className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-base font-semibold tracking-tight text-slate-900">
-              ALPHA REFOLD
-            </h1>
-            <p className="text-xs text-slate-500">Structural Biology Laboratory Workspace</p>
+            <h1 className="text-base font-semibold tracking-tight">alphaRefold</h1>
+            <p className="text-xs text-slate-500">A Gemma 4 agent repairs a damaged protein, one mutation per round</p>
           </div>
         </div>
-
-        <div className="flex items-center gap-3">
-          <a 
-            href="#about" 
-            className="text-xs font-medium text-slate-600 hover:text-blue-600 transition flex items-center gap-1 bg-slate-100 hover:bg-slate-200/60 px-3 py-1.5 rounded-lg"
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={run}
+            disabled={busy}
+            className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
           >
-            <BookOpen className="w-3.5 h-3.5" /> About Science & Origin
-          </a>
+            <Activity className="h-4 w-4" /> Run agent
+          </button>
+          <button
+            onClick={replay}
+            disabled={busy}
+            className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"
+          >
+            <History className="h-4 w-4" /> Replay saved run
+          </button>
+          <button
+            onClick={() => window.print()}
+            className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium hover:bg-slate-50"
+          >
+            <Printer className="h-4 w-4" /> Print
+          </button>
         </div>
       </header>
 
-      {/* Main Workspace Section: Dynamic Transition based on status */}
-      <div className="flex-1 p-8 max-w-7xl mx-auto w-full my-auto flex flex-col gap-6">
-        
-        {status === "idle" || status === "uploading" || (status === "folding") ? (
-          /* ================= STAGE 1: SPECIMEN INGESTION AS PRIMARY VIEW ================= */
-          <div className="max-w-3xl mx-auto w-full bg-white border border-slate-200 rounded-2xl p-10 shadow-sm flex flex-col gap-8 my-auto">
-            <div className="text-center space-y-2">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-medium border border-blue-100">
-                <Layers className="w-3.5 h-3.5" /> Stage 1: Pipeline Initialization
-              </div>
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900">Upload Protein Specimen</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Ingest raw unconstrained coordinate files to initiate structural refolding neural pipelines.
-              </p>
-            </div>
-
-            {/* Large Upload Box */}
-            <div className="relative border-2 border-dashed border-slate-300 hover:border-blue-500 transition rounded-xl p-12 flex flex-col items-center justify-center text-center bg-slate-50/50 group">
-              <input 
-                type="file" 
-                onChange={handleFileChange} 
-                disabled={status !== "idle"}
-                className="absolute inset-0 opacity-0 cursor-pointer disabled:cursor-not-allowed" 
-              />
-              <div className="p-4 rounded-full bg-white border border-slate-200 text-blue-600 mb-4 shadow-sm group-hover:scale-105 transition">
-                <Upload className="w-6 h-6" />
-              </div>
-              <p className="text-base font-medium text-slate-800">
-                {file ? file.name : "Select or drag specimen file (.PDB / .FASTA)"}
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                {file ? `${(file.size / 1024).toFixed(1)} KB loaded` : "Supports standard high-throughput structural formats"}
-              </p>
-            </div>
-
-            {file && status === "idle" && (
-              <button 
-                onClick={startRefoldingSimulation}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-3.5 rounded-xl transition flex items-center justify-center gap-2 text-xs uppercase tracking-wider shadow-sm"
-              >
-                <Activity className="w-4 h-4" /> Run Refolding Analysis Pipeline
-              </button>
-            )}
-
-            {(status === "uploading" || status === "folding") && (
-              <div className="flex flex-col gap-3 py-4">
-                <div className="flex justify-between text-xs">
-                  <span className="text-blue-600 font-medium">
-                    {status === "uploading" ? "Parsing structural coordinate file..." : "Executing neural network backbone conformation..."}
-                  </span>
-                  <span className="text-slate-600 font-mono">{progress}%</span>
-                </div>
-                <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden border border-slate-200">
-                  <div 
-                    className="bg-blue-600 h-full transition-all duration-300"
-                    style={{ width: `${progress}%` }}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        ) : (
-          /* ================= STAGE 2: STRUCTURAL OUTPUT & VISUALIZATION AS MAIN SCREEN ================= */
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 w-full animate-fadeIn">
-            
-            {/* Left Main View: Clean White 3D Canvas / Visualization (Takes 8 columns) */}
-            <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col min-h-[600px]">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-4">
-                <div className="flex items-center gap-2 text-sm font-medium text-slate-800">
-                  <FileText className="w-4 h-4 text-blue-600" />
-                  <span>Structural Output & 3D Conformation Viewer</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <button 
-                    onClick={() => setIsFullscreen(!isFullscreen)}
-                    className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition"
-                    title="Toggle Fullscreen"
-                  >
-                    <Maximize2 className="w-4 h-4" />
-                  </button>
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-medium border border-emerald-100 flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" /> Verified Output
-                  </span>
-                </div>
-              </div>
-
-              {/* Interactive White 3D Canvas Workspace */}
-              <div className="flex-1 bg-slate-50 border border-slate-200 rounded-xl relative flex flex-col items-center justify-center p-8 overflow-hidden shadow-inner">
-                
-                {/* 3D Viewport Controls Toolbar */}
-                <div className="absolute top-4 left-4 flex items-center gap-2 bg-white/90 backdrop-blur-md border border-slate-200 p-1.5 rounded-lg text-slate-700 shadow-xs">
-                  <button className="p-1.5 hover:bg-slate-100 rounded transition" title="Rotate"><RotateCcw className="w-3.5 h-3.5" /></button>
-                  <button className="p-1.5 hover:bg-slate-100 rounded transition" title="Zoom In"><ZoomIn className="w-3.5 h-3.5" /></button>
-                  <button className="p-1.5 hover:bg-slate-100 rounded transition" title="Zoom Out"><ZoomOut className="w-3.5 h-3.5" /></button>
-                </div>
-
-                <div className="absolute top-4 right-4 px-3 py-1 rounded-md bg-blue-50 border border-blue-100 text-blue-700 text-[10px] font-mono tracking-wider font-semibold">
-                  3dmol.js • .PDB Viewer Ready
-                </div>
-
-                <div className="text-center space-y-3 z-10">
-                  <div className="w-16 h-16 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 mx-auto shadow-sm">
-                    <Dna className="w-8 h-8 animate-pulse" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900 tracking-wide">Tertiary Conformation Rendered</h3>
-                    <p className="text-xs text-slate-500 font-mono mt-1">Target Specimen: {file?.name}</p>
-                  </div>
-                  <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
-                    [Future Integration]: This canvas will ingest backend .PDB coordinate strings to render interactive atom chains via 3dmol.js.
-                  </p>
-                </div>
-
-                {/* Action Toolbar */}
-                <div className="absolute bottom-6 flex flex-wrap gap-3 justify-center z-10">
-                  <button className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs transition shadow-xs">
-                    Download .PDB Output
-                  </button>
-                  <button 
-                    onClick={handlePrintReport}
-                    className="px-4 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-medium text-xs transition shadow-xs flex items-center gap-1.5"
-                  >
-                    <Printer className="w-3.5 h-3.5 text-blue-600" /> Print Final Report
-                  </button>
-                  <button 
-                    onClick={resetSession}
-                    className="px-4 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-medium text-xs transition shadow-xs flex items-center gap-1.5"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" /> New Session
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Right Side Console Drawer: Clean White Style (Takes 4 columns) */}
-            <div className="lg:col-span-4 flex flex-col gap-6">
-              
-              {/* Protein Description Card */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col gap-4">
-                <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                  <Info className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700">Structural Annotation</h3>
-                </div>
-                <div className="space-y-3 text-xs text-slate-600">
-                  <div>
-                    <span className="text-[10px] text-slate-400 uppercase block font-semibold">Predicted Fold Family</span>
-                    <p className="font-semibold text-slate-900 text-sm mt-0.5">Alpha-Beta Tim Barrel (Globular)</p>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-400 uppercase block font-semibold">Confidence Metric</span>
-                    <p className="font-semibold text-emerald-600 font-mono mt-0.5">94.6 pLDDT (Very High)</p>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-400 uppercase block font-semibold">Backbone Deviation</span>
-                    <p className="font-semibold text-slate-900 font-mono mt-0.5">0.42 Å RMSD</p>
-                  </div>
-                  <p className="text-[11px] text-slate-500 leading-relaxed pt-2 border-t border-slate-100">
-                    The algorithm successfully resolved steric clashes, stabilizing the catalytic core into a symmetrical closed barrel conformation.
-                  </p>
-                </div>
-              </div>
-
-              {/* Clean White Live Computational Log Console */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col gap-3 flex-1">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 uppercase tracking-wider">
-                    <Terminal className="w-4 h-4 text-blue-600" /> Live Computational Stream
-                  </div>
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                </div>
-                <div className="font-mono text-[11px] space-y-1.5 text-slate-600 overflow-y-auto max-h-56 no-scrollbar bg-slate-50 p-3 rounded-xl border border-slate-100">
-                  <p className="text-slate-400">[0.00s] Initializing secure telemetry...</p>
-                  <p className="text-slate-400">[0.42s] Parsing raw coordinate sequence...</p>
-                  <p className="text-blue-600 font-medium">[1.12s] [COMPUTE] Generating multiple sequence alignments...</p>
-                  <p className="text-blue-600 font-medium">[2.35s] [COMPUTE] Running neural network backbone inference...</p>
-                  <p className="text-emerald-600 font-bold">[3.80s] [SUCCESS] Tertiary conformation stabilized.</p>
-                  <p className="text-emerald-600 font-bold">[3.85s] [SUCCESS] Metrics verified and cached.</p>
-                </div>
-              </div>
-
-            </div>
-
-          </div>
-        )}
-
-        {/* Batch Processing Queue Dashboard with pLDDT Confidence Scale Legend Next to It */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 max-w-5xl mx-auto w-full">
-          
-          {/* Active Queue (7 Cols) */}
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col gap-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 flex items-center gap-2">
-                <Cpu className="w-4 h-4 text-blue-600" /> Active Batch Processing Queue
-              </h3>
-              <span className="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-mono">{queue.length} Tasks</span>
-            </div>
-            <div className="space-y-2 max-h-40 overflow-y-auto no-scrollbar">
-              {queue.length === 0 ? (
-                <p className="text-xs text-slate-400 text-center py-6">No active queue tasks. Upload a specimen above to begin tracking.</p>
-              ) : (
-                queue.map((item) => (
-                  <div key={item.id} className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-                    <div>
-                      <p className="font-medium text-slate-800 truncate">{item.name}</p>
-                      <p className="text-[10px] text-slate-400">{item.id} • {item.size}</p>
-                    </div>
-                    <div className="text-right">
-                      <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-medium ${
-                        item.status === "Verified" ? "bg-emerald-50 text-emerald-700 border border-emerald-100" :
-                        item.status === "Processing" ? "bg-amber-50 text-amber-700 border border-amber-100 animate-pulse" :
-                        "bg-slate-100 text-slate-600"
-                      }`}>
-                        {item.status}
-                      </span>
-                      <p className="text-[10px] font-mono text-slate-500 mt-0.5">RMSD: {item.rmsd}</p>
-                    </div>
-                  </div>
-                ))
+      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 p-4 sm:p-6 lg:grid-cols-12">
+        <section className="flex flex-col gap-4 lg:col-span-7">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4">
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-sm font-semibold">
+                {state.shown === null
+                  ? "Predicted structure"
+                  : state.shown.round === 0
+                    ? "Damaged starting protein"
+                    : `Round ${state.shown.round}: ${shownEntry?.mutation ?? ""} ${shownEntry?.kept ? "(kept)" : "(reverted)"}`}
+              </h2>
+              {state.source && (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                    state.source === "fake" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {SOURCE_LABEL[state.source]}
+                </span>
               )}
             </div>
-          </div>
-
-          {/* pLDDT Confidence Scale Legend (5 Cols - Placed right next to the queue) */}
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col justify-between gap-3">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-700 border-b border-slate-100 pb-3">pLDDT Confidence Scale</h4>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
-                <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0" />
-                <div>
-                  <p className="font-medium text-slate-800 text-[11px]">Very High</p>
-                  <p className="text-[9px] text-slate-500">{"> 90 pLDDT"}</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
-                <span className="w-2.5 h-2.5 rounded-full bg-cyan-500 shrink-0" />
-                <div>
-                  <p className="font-medium text-slate-800 text-[11px]">Confident</p>
-                  <p className="text-[9px] text-slate-500">70 - 90 pLDDT</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
-                <div>
-                  <p className="font-medium text-slate-800 text-[11px]">Low</p>
-                  <p className="text-[9px] text-slate-500">50 - 70 pLDDT</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
-                <div>
-                  <p className="font-medium text-slate-800 text-[11px]">Very Low</p>
-                  <p className="text-[9px] text-slate-500">{"< 50 pLDDT"}</p>
-                </div>
-              </div>
+            <StructureView
+              pdb={state.shown?.pdb ?? null}
+              plddt={state.shown?.plddt ?? null}
+              round={state.shown?.round ?? 0}
+              highlight={state.shown?.highlight ?? null}
+            />
+            <div className="mt-3 flex flex-wrap gap-3 text-xs text-slate-600">
+              {BANDS.map((band) => (
+                <span key={band.label} className="flex items-center gap-1.5">
+                  <span className="h-3 w-3 rounded-full" style={{ backgroundColor: band.colour }} />
+                  {band.label} ({band.range})
+                </span>
+              ))}
+              <span className="flex items-center gap-1.5">
+                <span className="h-3 w-3 rounded-full bg-[#d946ef]" /> Mutated bead
+              </span>
             </div>
           </div>
 
-        </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4">
+            <h2 className="mb-2 text-sm font-semibold">Mean pLDDT confidence by round</h2>
+            {state.startMean === null ? (
+              <p className="text-sm text-slate-500">No run yet.</p>
+            ) : (
+              <>
+                <div className="mb-2 flex flex-wrap gap-6 text-sm">
+                  <span>Start: <b>{state.startMean.toFixed(1)}</b></span>
+                  <span>Best: <b>{state.bestMean?.toFixed(1)}</b></span>
+                  {gain !== null && <span>Change: <b>{gain >= 0 ? "+" : ""}{gain.toFixed(1)}</b></span>}
+                  {state.model && <span className="text-slate-500">Model: {state.model}</span>}
+                </div>
+                <ScoreChart startMean={state.startMean} entries={state.entries} maxRounds={MAX_ROUNDS} />
+              </>
+            )}
+          </div>
+        </section>
 
-      </div>
-
-      {/* Scrollable Educational Section */}
-      <section id="about" className="border-t border-slate-200 bg-white py-16 px-8 mt-auto">
-        <div className="max-w-4xl mx-auto space-y-12">
-          
-          <div className="text-center space-y-3">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-medium border border-blue-100">
-              <Sparkles className="w-3.5 h-3.5" /> Scientific Context & Background
+        <section className="flex flex-col gap-4 lg:col-span-5">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Agent commentary</h2>
+              <span className="text-xs text-slate-500">
+                {state.status === "idle" && "Waiting"}
+                {state.status === "starting" && "Folding the starting protein..."}
+                {state.status === "running" && `Round ${state.entries.length + 1} of ${MAX_ROUNDS} in progress`}
+                {state.status === "done" && `Finished after ${state.entries.length} rounds`}
+                {state.status === "error" && "Stopped"}
+              </span>
             </div>
-            <h2 className="text-2xl font-bold tracking-tight text-slate-900">
-              Understanding Protein Folding & Our Inspiration
-            </h2>
-            <p className="text-sm text-slate-500 max-w-2xl mx-auto">
-              How structural biology meets open-weight machine learning architectures.
+            {state.error && (
+              <p className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{state.error}</p>
+            )}
+            <ol className="flex flex-col gap-2">
+              {state.entries.map((e) => (
+                <li
+                  key={e.round}
+                  data-testid="round-entry"
+                  data-round={e.round}
+                  data-mutation={e.mutation}
+                  className={`rounded-lg border p-3 text-sm ${
+                    e.kept ? "border-blue-200 bg-blue-50" : "border-orange-200 bg-orange-50"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-semibold">
+                      Round {e.round}: {e.mutation || "skipped"}
+                    </span>
+                    <span className="font-mono text-xs">
+                      {e.mean_before.toFixed(1)} → {e.mean_after.toFixed(1)} · {e.kept ? "kept" : e.mutation ? "reverted" : "no change"}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-slate-700">{e.reason}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm text-slate-700">
+            <h2 className="mb-2 text-sm font-semibold">What the score means</h2>
+            <p>
+              Each round ESMFold predicts the protein&apos;s 3D shape and gives every bead a pLDDT score from 0 to 100:
+              its confidence in its own prediction. The agent keeps a mutation only if the average confidence rises.
             </p>
+            <p className="mt-2">
+              High confidence suggests a chain that folds like a well-ordered protein; it is not a lab measurement of
+              stability. A sequence that scores like the healthy one only resembles it in the predictor&apos;s eyes, so a
+              real lab test would come next.
+            </p>
+            <p className="mt-2 text-xs text-slate-500">API: {API_URL}</p>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-6 space-y-3">
-              <div className="w-10 h-10 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-blue-600 shadow-xs">
-                <Dna className="w-5 h-5" />
-              </div>
-              <h3 className="text-sm font-semibold text-slate-900">What is Protein Folding?</h3>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Proteins are long chains of amino acids that fold into complex, 3D functional shapes. The exact 3D structure dictates how a protein behaves, interacts with cells, and fights disease. When proteins fail to fold correctly, it can lead to severe pathological conditions.
-              </p>
-            </div>
-
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-6 space-y-3">
-              <div className="w-10 h-10 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-blue-600 shadow-xs">
-                <Activity className="w-5 h-5" />
-              </div>
-              <h3 className="text-sm font-semibold text-slate-900">Our Inspiration from AlphaFold</h3>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                We took architectural inspiration from breakthrough models like AlphaFold, which revolutionized structural biology by solving the 50-year-old protein folding problem. **Alpha Refold** adapts these foundational principles into an open-weight, accessible hackathon ecosystem.
-              </p>
-            </div>
-          </div>
-
-        </div>
-      </section>
-
-      {/* Professional White Multi-Column Footer */}
-      <footer className="border-t border-slate-200 bg-white text-slate-600 py-16 px-8">
-        <div className="max-w-7xl mx-auto grid grid-cols-2 md:grid-cols-4 gap-10 text-xs">
-          
-          <div className="space-y-4">
-            <h4 className="font-bold text-slate-900 tracking-wider uppercase">Get to Know Us</h4>
-            <ul className="space-y-2.5 text-slate-500">
-              <li className="hover:text-slate-900 transition">Laboratory Careers</li>
-              <li className="hover:text-slate-900 transition">About Alpha Refold</li>
-              <li className="hover:text-slate-900 transition">Compliance & Standards</li>
-              <li className="hover:text-slate-900 transition">Global Research Grants</li>
-              <li className="hover:text-slate-900 transition">Open Science Papers</li>
-            </ul>
-          </div>
-
-          <div className="space-y-4">
-            <h4 className="font-bold text-slate-900 tracking-wider uppercase">Collaborate with Us</h4>
-            <ul className="space-y-2.5 text-slate-500">
-              <li className="hover:text-slate-900 transition">Deploy on Open Infrastructure</li>
-              <li className="hover:text-slate-900 transition">Institutional Partnerships</li>
-              <li className="hover:text-slate-900 transition">Custom Model Fine-Tuning</li>
-              <li className="hover:text-slate-900 transition">Gemma Integration Suite</li>
-              <li className="hover:text-slate-900 transition">Secure Enclave Hosting</li>
-              <li className="hover:text-slate-900 transition">API Documentation Access</li>
-            </ul>
-          </div>
-
-          <div className="space-y-4">
-            <h4 className="font-bold text-slate-900 tracking-wider uppercase">Compute & Security</h4>
-            <ul className="space-y-2.5 text-slate-500">
-              <li className="hover:text-slate-900 transition">Encrypted TEE Pipelines</li>
-              <li className="hover:text-slate-900 transition">Local Node Benchmarks</li>
-              <li className="hover:text-slate-900 transition">Hardware Requirements</li>
-              <li className="hover:text-slate-900 transition">Data Privacy Framework</li>
-              <li className="hover:text-slate-900 transition">Zero-Knowledge Audits</li>
-            </ul>
-          </div>
-
-          <div className="space-y-4">
-            <h4 className="font-bold text-slate-900 tracking-wider uppercase">Let Us Help You</h4>
-            <ul className="space-y-2.5 text-slate-500">
-              <li className="hover:text-slate-900 transition">Specimen Format Guidelines</li>
-              <li className="hover:text-slate-900 transition">Troubleshooting .PDB Parsing</li>
-              <li className="hover:text-slate-900 transition">CLI Tools & Packages</li>
-              <li className="hover:text-slate-900 transition">Clinical Support Desk</li>
-              <li className="hover:text-slate-900 transition">System Status & Uptime</li>
-            </ul>
-          </div>
-
-        </div>
-
-        <div className="max-w-7xl mx-auto border-t border-slate-100 mt-12 pt-8 flex flex-col md:flex-row items-center justify-between gap-4 text-slate-400 text-xs">
-          <div className="flex items-center gap-2">
-            <Dna className="w-4 h-4 text-blue-600" />
-            <span className="font-semibold text-slate-900">ALPHA REFOLD LABS</span>
-          </div>
-          <div>
-            © 2026 Alpha Refold Project. Open-weight structural intelligence.
-          </div>
-        </div>
-      </footer>
-
+        </section>
+      </div>
     </main>
   );
 }
