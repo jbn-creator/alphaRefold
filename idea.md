@@ -51,41 +51,32 @@ A chatbot can explain proteins, but it cannot know whether a mutation improves f
 | `apply_mutation(seq, position, new_letter)` | Returns the edited sequence, rejects invalid input | Python |
 | `commit_or_revert()` | Keeps a change only if average pLDDT rose, logs the decision | Python |
 | Agent brain | Chooses the next mutation and explains it | Gemma 4 via Ollama, function calling |
-| UI | 3D view, score chart, commentary feed | Streamlit, py3Dmol |
+| Web API | Starts runs, streams rounds, replays a saved run | FastAPI |
+| UI | 3D view, score chart, commentary feed | Next.js, 3Dmol.js |
 
 Our code, not the model, holds the state (best sequence so far, attempt history). Small models drift on long plans, so each agent step stays narrow and rounds are capped.
 
 ## Getting started
 
-> Status: hackathon project in progress. Commands below are the intended setup; adjust to match the repo as it lands.
+See the [README](README.md) for setup. In short: install `requirements.txt`, `ollama pull gemma4:12b`, start the API with `uvicorn api.server:app --port 8000`, then `npm ci && npm run dev` in `frontend/`.
 
-```bash
-# 1. Run Gemma 4 locally
-ollama run gemma4
-
-# 2. Install dependencies
-pip install -r requirements.txt
-
-# 3. Launch the app
-streamlit run app.py
-```
-
-Before anything else, check the fold API's current URL, sequence length limit and response format against its documentation.
-
-## Suggested repo layout
+## Repo layout
 
 ```
 .
-├── app.py              # Streamlit UI
 ├── agent.py            # Gemma 4 tool-calling loop
+├── api/server.py       # FastAPI: start, stream and replay runs
+├── frontend/           # Next.js page with the 3Dmol.js view
 ├── tools/
-│   ├── fold.py
+│   ├── fold.py         # ESMFold via the ESM Atlas API, cached
 │   ├── weak_regions.py
 │   ├── mutate.py
 │   └── commit.py
 ├── data/
 │   ├── target.fasta    # healthy and damaged sequences
-│   └── cache/          # cached folds and a backup run
+│   ├── cache/          # cached folds
+│   └── examples/       # fake-data examples for the UI
+├── INTERFACE.md        # shared shapes and API contract
 ├── requirements.txt
 └── README.md
 ```
