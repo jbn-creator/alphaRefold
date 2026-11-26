@@ -25,9 +25,9 @@ commit_or_revert(state: dict, candidate: dict) -> dict
 The agent emits one `round_entry` per round; the UI renders from that list.
 
 **Done when**
-- [ ] Shapes pasted into `INTERFACE.md` in the repo
+- [x] Shapes pasted into `INTERFACE.md` in the repo, with JSON Schemas and the API contract
 - [ ] Everyone has read it and agrees
-- [ ] A fake-data example of one `fold()` result and one `round_entry` is committed in `data/`
+- [x] A fake-data example of one `fold()` result and one `round_entry` is committed in `data/examples/`
 
 ---
 
@@ -40,8 +40,8 @@ The agent emits one `round_entry` per round; the UI renders from that list.
 Run Gemma 4 locally with Ollama and build the loop that lets it choose tools, read results and repeat.
 
 **Tasks**
-- [ ] `ollama run gemma4` working on the demo laptop (use the largest size it can run)
-- [ ] One dummy tool call end to end by 0:20: model requests a tool, our code runs it, model reads the answer
+- [x] `gemma4:12b` working through Ollama on the demo laptop
+- [x] One tool call end to end: smoke test in `tests/acceptance/test_b3_model.py`
 - [x] System prompt: investigate before proposing, one mutation per round, always explain why in 1 to 2 sentences, never invent scores
 - [x] Loop with a hard cap of 10 rounds; our code holds state, not the model
 - [x] Validate every tool call; retry once on a malformed call, then skip the round
@@ -87,38 +87,45 @@ Plain Python, no AI needed. Test each one from a script.
 
 ---
 
-## Issue 4: Streamlit screen
+## Issue 4: Web API (Tobi)
 
-**Labels:** `ui`  
-**Owner:** Screen  
+**Labels:** `core`  
+**Owner:** Web API  
 **Depends on:** Issue 0
 
-**Tasks**
-- [ ] Layout: 3D view on the left, score chart and commentary feed on the right
-- [ ] Run button that starts the agent loop and streams rounds as they finish
-- [ ] Commentary feed shows each round: mutation, the agent's reason, score before and after, kept or reverted
-- [ ] Line chart of mean score by round
-- [ ] Build against the fake data from Issue 0 until the real loop is ready
-- [ ] "Replay backup run" button that plays a cached run with no network
+FastAPI app in `api/server.py`; the contract is in `INTERFACE.md`.
 
-**Done when:** one click runs the whole thing on screen, and the replay button works with wifi off.
+**Tasks**
+- [x] `POST /api/runs` starts a live agent run on the damaged sequence
+- [x] `GET /api/runs/{id}/stream` streams each `round_entry` with its structure as Server-Sent Events
+- [x] `GET /api/replay` plays a saved run with no network (fake example until the backup exists)
+- [x] Tests: `tests/test_api.py` (fake data, network blocked) and `tests/acceptance/test_b6_api.py`
+
+**Done when:** the page can run and replay through it, and replay works with wifi off.
 
 ---
 
-## Issue 5: 3D protein view
+## Issue 5: Next.js screen and 3D view (Mish, Evan)
 
 **Labels:** `ui`  
-**Owner:** 3D view  
-**Depends on:** Issue 0
+**Owner:** Screen and 3D view  
+**Depends on:** Issues 0 and 4
+
+The page is the Next.js app in `frontend/`, using 3Dmol.js for the structure.
 
 **Tasks**
-- [ ] Render a PDB string with py3Dmol (or stmol) inside Streamlit
-- [ ] Colour each bead by pLDDT (for example blue = confident, orange = floppy) with a small legend
-- [ ] Highlight the mutated position each round
+- [x] Layout: 3D view on the left, score chart and commentary feed on the right
+- [x] Run button that starts the agent through the API and streams rounds as they finish
+- [x] Commentary feed shows each round: mutation, the agent's reason, score before and after, kept or reverted
+- [x] Chart of mean pLDDT by round, reverted attempts shown as hollow dots
+- [x] Build against the fake data from Issue 0 until the real loop is ready, labelled as example data on screen
+- [x] "Replay saved run" button that plays a cached run with no network
+- [x] 3Dmol.js view of each round's predicted structure, coloured by pLDDT with a legend, mutated bead highlighted
 - [ ] Side-by-side or toggle view of the damaged start and the current best
-- [ ] Works from a cached structure with no network
+- [x] No timer-driven fake progress and no hard-coded scores; the RMSD display is removed until Issue 9 provides a reference structure
+- [x] Browser test: `tests/test_frontend.py` and `tests/acceptance/test_b7_b8_frontend.py`
 
-**Done when:** the view updates after each round and the colours visibly shift from floppy to confident when the score rises.
+**Done when:** one click runs the whole thing on screen, the view updates every round, and the replay button works with wifi off.
 
 ---
 
@@ -158,15 +165,15 @@ Plain Python, no AI needed. Test each one from a script.
 
 ---
 
-## Issue 8: Merge the screen and run end to end (1:30 to 1:50)
+## Issue 8: Run the full demo end to end (1:30 to 1:50)
 
 **Labels:** `core`, `ui`  
 **Owners:** Screen and 3D view  
 **Depends on:** Issues 4, 5, 7
 
 **Tasks**
-- [ ] Merge the 3D view into the Streamlit page
-- [ ] Connect the page to the real agent loop
+- [x] 3D view part of the Next.js page
+- [x] Connect the page to the real agent loop through the API
 - [ ] Test the full run three times; save the best as the backup
 - [ ] Check the page on the demo laptop at presentation resolution
 
@@ -185,7 +192,7 @@ Only start once the core demo works end to end.
 **Tasks**
 - [ ] Download the healthy protein's structure from the AlphaFold DB and cache it (URL and format not yet verified)
 - [ ] Add `compare_to_reference(candidate_pdb)` returning RMSD (lower = closer), using Biopython
-- [ ] Show RMSD as a second line on the chart and give it to the agent each round
+- [ ] Show RMSD as a second line on the chart and give it to the agent each round (the page shows no RMSD until this exists)
 - [ ] If it does not land, drop it and do not mention AlphaFold as part of the pipeline in the demo
 
 **Done when:** the agent sees RMSD each round and the chart shows it falling as the score rises.
