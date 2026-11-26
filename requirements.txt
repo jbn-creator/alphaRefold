@@ -1,4 +1,9 @@
 ollama
 requests
-streamlit
-py3Dmol
+fastapi
+uvicorn
+httpx
+pytest
+jsonschema
+playwright
+pillow
