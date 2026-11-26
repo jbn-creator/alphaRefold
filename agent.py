@@ -3,7 +3,7 @@ import json
 
 import ollama
 
-MODEL = "gemma4"
+MODEL = "gemma4:12b"
 MAX_ROUNDS = 10
 MAX_STEPS = 6  # tool calls allowed per round before we give up on it
 
