@@ -1,4 +1,4 @@
-# Fold Rescue
+# alphaRefold
 
 An AI agent that repairs a broken protein by trial and error, using a structure predictor as its lab bench. Built for the Gemma hackathon with Gemma 4 and native function calling.
 

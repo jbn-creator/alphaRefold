@@ -1,4 +1,4 @@
-# Fold Rescue: GitHub issues
+# alphaRefold: GitHub issues
 
 ---
 

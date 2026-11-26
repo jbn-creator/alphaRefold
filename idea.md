@@ -1,8 +1,8 @@
-# Fold Rescue
+# alphaRefold
 
 An AI agent that repairs a broken protein by trial and error, using a structure predictor as its lab bench. Built for the Gemma hackathon with Gemma 4 and native function calling.
 
-> AlphaFold turned protein shape from a lab experiment into a prediction. Fold Rescue uses that kind of prediction as a virtual lab bench and lets an agent run the experiments.
+> AlphaFold turned protein shape from a lab experiment into a prediction. alphaRefold uses that kind of prediction as a virtual lab bench and lets an agent run the experiments.
 
 ## New to proteins? Start here
 
