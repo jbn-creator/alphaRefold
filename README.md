@@ -60,7 +60,7 @@ Hackathon project in progress. Checked on 26 Nov 2026.
 | Agent loop | Runs against the real model and tools through the API; a full scripted 10-round run has not been done yet |
 | API | Working: live runs, streaming and replay (`tests/test_api.py`) |
 | Web page | Working against the API, with a 3Dmol.js view (`tests/test_frontend.py`). Replay uses the fake example run, clearly labelled, until a real backup run is saved |
-| Target sequences | In `data/target.fasta`; healthy checked against UniProt P0CG48, mean pLDDT 90.5. The damaged sequence's score is being measured |
+| Target sequences | In `data/target.fasta`; healthy checked against UniProt P0CG48. Measured 26 Nov 2026: healthy mean pLDDT 90.54, damaged 87.24, a gap of 3.30. The demo needs a gap of at least 15, so the damaged sequence needs more damage before a full run |
 | Backup run | Not saved yet (`data/backup_run.json`) |
 
 ## Team
