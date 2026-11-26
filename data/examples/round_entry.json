@@ -1,0 +1,8 @@
+{
+ "round": 1,
+ "mutation": "V26I",
+ "reason": "Example: position 26 sits in a low-confidence stretch, so try an oily letter to pack the core.",
+ "mean_before": 65.09210526315789,
+ "mean_after": 71.45394736842105,
+ "kept": true
+}
